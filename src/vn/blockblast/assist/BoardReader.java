@@ -120,7 +120,7 @@ final class BoardReader {
         if (bg == null) return null;
         int bgR = bg[0], bgG = bg[1], bgB = bg[2];
 
-        // 1. Locate 8x8 dark-navy board bounding box using longest contiguous board-row band
+        // 1. Universal theme-agnostic 8x8 board localization (works on Blue, Pink, Green, Purple, Dark, Light themes)
         int scanY0 = (int) (h * 0.16f);
         int scanY1 = (int) (h * 0.72f);
         int scanX0 = (int) (w * 0.02f);
@@ -142,7 +142,7 @@ final class BoardReader {
                     if (x > rowMaxX) rowMaxX = x;
                 }
             }
-            if (insideCnt >= (w * 0.35f) / 2) {
+            if (insideCnt >= (w * 0.60f) / 2) {
                 rowOk[nRows] = true;
                 rowMinXs[nRows] = rowMinX;
                 rowMaxXs[nRows] = rowMaxX;
@@ -207,9 +207,13 @@ final class BoardReader {
         if (bw < w * 0.72f || bw > w * 0.98f) return null;
         if (Math.abs(bw - bh) > w * 0.07f) return null;
 
-        // 2. Sample 8x8 board cells into 64-bit bitmask
+        // 2. Dynamically estimate empty-cell RGB for ANY theme from the 12 flattest (lowest-bevel) cells
         float cellW = bw / 8.0f;
         float cellH = bh / 8.0f;
+        int[] emptyBg = estimateEmptyCellBg(px, bMinX, bMinY, cellW, cellH);
+        int ebR = emptyBg[0], ebG = emptyBg[1], ebB = emptyBg[2];
+
+        // 3. Sample 8x8 board cells into 64-bit bitmask
         long boardMask = 0L;
         int filledCount = 0;
         for (int r = 0; r < 8; r++) {
@@ -222,7 +226,7 @@ final class BoardReader {
                     int rowOff = sy * w;
                     for (int dx = -2; dx <= 2; dx++) {
                         int sx = Math.min(w - 1, Math.max(0, Math.round(cx + dx * cellW * 0.11f)));
-                        if (isRealBlockPixel(px.data[rowOff + sx], bgR, bgG, bgB)) {
+                        if (isRealBlockPixel(px.data[rowOff + sx], ebR, ebG, ebB)) {
                             blockPx++;
                         }
                     }
@@ -234,7 +238,7 @@ final class BoardReader {
             }
         }
 
-        // 3. Detect 1..3 tray pieces below the board
+        // 4. Detect 1..3 tray pieces below the board
         Piece[] pieces = readTrayPieces(px, bMaxY, cellW, cellH, bgR, bgG, bgB);
         if (pieces.length == 0) return null;
 
@@ -379,40 +383,97 @@ final class BoardReader {
         return result.toArray(new Piece[0]);
     }
 
-    /** True for either empty dark-navy board interior OR a real filled colored block. */
+    /**
+     * Universal theme-agnostic board interior pixel:
+     * In every Block Blast theme (Blue, Pink, Green, Purple, Gold, Dark, Light), the 8x8 board
+     * empty cells AND 3D blocks contrast sharply with the outer background margin.
+     */
     private static boolean isBoardInteriorPixel(int rgb, int bgR, int bgG, int bgB) {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
-        // Dark navy empty cell (significantly darker than outer blue background)
-        if (r < 48 && g < 62 && b < 108 && (bgB - b) > 18) return true;
-        // Real bright saturated block inside board
-        return isRealBlockPixel(rgb, bgR, bgG, bgB);
+        return Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) >= 48;
     }
 
     /**
-     * Real 3D-beveled Block Blast tile: distinct from outer background, high brightness + vivid saturation,
-     * excluding dim translucent blue tutorial ghosts (max <= 145) and white tutorial gloves (min >= 175).
+     * Dynamically estimate the exact empty-cell RGB of the current theme (works for Dark Navy,
+     * Dark Maroon/Pink, Dark Green, Purple, Wood, Light, etc.) by taking the median RGB of the
+     * 12 flattest (lowest 3D-bevel contrast) cells on the 8x8 board.
      */
-    private static boolean isRealBlockPixel(int rgb, int bgR, int bgG, int bgB) {
+    private static int[] estimateEmptyCellBg(Pixels px, int bMinX, int bMinY, float cellW, float cellH) {
+        int w = px.w, h = px.h;
+        int[][] cells = new int[64][4]; // {bevelContrast, r, g, b}
+        int idx = 0;
+        for (int r = 0; r < 8; r++) {
+            float cy = bMinY + (r + 0.5f) * cellH;
+            int yTop = Math.min(h - 1, Math.max(0, Math.round(cy - cellH * 0.34f)));
+            int yBot = Math.min(h - 1, Math.max(0, Math.round(cy + cellH * 0.34f)));
+            int yMid = Math.min(h - 1, Math.max(0, Math.round(cy)));
+            for (int c = 0; c < 8; c++) {
+                float cx = bMinX + (c + 0.5f) * cellW;
+                int xL = Math.min(w - 1, Math.max(0, Math.round(cx - cellW * 0.34f)));
+                int xR = Math.min(w - 1, Math.max(0, Math.round(cx + cellW * 0.34f)));
+                int xMid = Math.min(w - 1, Math.max(0, Math.round(cx)));
+
+                int cRgb = px.at(xMid, yMid);
+                int tRgb = px.at(xMid, yTop);
+                int bRgb = px.at(xMid, yBot);
+                int lRgb = px.at(xL, yMid);
+                int rRgb = px.at(xR, yMid);
+
+                int contrast = rgbDist(tRgb, bRgb) + rgbDist(lRgb, rRgb) + rgbDist(tRgb, cRgb);
+                cells[idx][0] = contrast;
+                cells[idx][1] = (cRgb >> 16) & 255;
+                cells[idx][2] = (cRgb >> 8) & 255;
+                cells[idx][3] = cRgb & 255;
+                idx++;
+            }
+        }
+        Arrays.sort(cells, (a, b) -> Integer.compare(a[0], b[0]));
+        int k = 12;
+        int[] rs = new int[k], gs = new int[k], bs = new int[k];
+        for (int i = 0; i < k; i++) {
+            rs[i] = cells[i][1];
+            gs[i] = cells[i][2];
+            bs[i] = cells[i][3];
+        }
+        Arrays.sort(rs);
+        Arrays.sort(gs);
+        Arrays.sort(bs);
+        return new int[]{rs[k / 2], gs[k / 2], bs[k / 2]};
+    }
+
+    private static int rgbDist(int rgb1, int rgb2) {
+        int r1 = (rgb1 >> 16) & 255, g1 = (rgb1 >> 8) & 255, b1 = rgb1 & 255;
+        int r2 = (rgb2 >> 16) & 255, g2 = (rgb2 >> 8) & 255, b2 = rgb2 & 255;
+        return Math.abs(r1 - r2) + Math.abs(g1 - g2) + Math.abs(b1 - b2);
+    }
+
+    /**
+     * Real 3D-beveled Block Blast tile on ANY theme:
+     * - Strongly distinct from the theme's empty-cell background (ebR, ebG, ebB)
+     * - High brightness + vivid saturation, excluding dim translucent blue tutorial ghosts
+     *   (max <= 145) and white tutorial gloves (min >= 175).
+     */
+    private static boolean isRealBlockPixel(int rgb, int ebR, int ebG, int ebB) {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
-        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 55) return false;
+        if (Math.abs(r - ebR) + Math.abs(g - ebG) + Math.abs(b - ebB) < 58) return false;
         int mx = Math.max(r, Math.max(g, b));
         int mn = Math.min(r, Math.min(g, b));
-        return mx >= 145 && (mx - mn) >= 52 && mn < 175;
+        return mx >= 145 && (mx - mn) >= 50 && mn < 175;
     }
 
-    /** Saturated mini-block in tray that clearly stands out from outer background. */
+    /** Saturated mini-block in tray that clearly stands out from the theme's outer background. */
     private static boolean isTrayBlockPixel(int rgb, int bgR, int bgG, int bgB) {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
-        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 55) return false;
+        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 52) return false;
         int mx = Math.max(r, Math.max(g, b));
         int mn = Math.min(r, Math.min(g, b));
-        return mx >= 130 && (mx - mn) >= 45 && mn < 185;
+        return mx >= 125 && (mx - mn) >= 42 && mn < 188;
     }
 
     private static int[] estimateOuterBg(Pixels px) {

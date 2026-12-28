@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
 
         // Hero card
         LinearLayout hero = card(root, INK, 0);
-        text(hero, "BLOCKBLAST ASSIST   /   2.1 PRO MAX", 12, ACCENT, true, 0).setLetterSpacing(0.08f);
+        text(hero, "BLOCKBLAST ASSIST   /   2.2 PRO MAX (MỌI THEME)", 12, ACCENT, true, 0).setLetterSpacing(0.08f);
         text(hero, "Block Blast! Auto-Solver 8×8", 22, WHITE, true, 6);
         txtState = text(hero, "", 13, 0xFFCBD5E1, false, 4);
 
