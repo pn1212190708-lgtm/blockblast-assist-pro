@@ -244,7 +244,7 @@ final class BoardReader {
     private static Piece[] readTrayPieces(Pixels px, int boardBottom, float cellW, float cellH,
                                           int bgR, int bgG, int bgB) {
         int w = px.w, h = px.h;
-        int y0 = Math.min(h - 10, boardBottom + Math.round(cellH * 0.35f));
+        int y0 = Math.min(h - 10, boardBottom + Math.round(cellH * 0.85f));
         int y1 = Math.min(h - 4, (int) (h * 0.90f));
         int x0 = (int) (w * 0.03f);
         int x1 = (int) (w * 0.97f);
@@ -338,6 +338,8 @@ final class BoardReader {
         for (int[] box : boxes) {
             int pw = box[2] - box[0] + 1;
             int ph = box[3] - box[1] + 1;
+            int boxCy = (box[1] + box[3]) / 2;
+            if (boxCy < boardBottom + cellH * 1.45f) continue;
             if (pw < miniCell * 0.55f || ph < miniCell * 0.55f) continue;
             if (pw > miniCell * 5.8f || ph > miniCell * 5.8f) continue;
 

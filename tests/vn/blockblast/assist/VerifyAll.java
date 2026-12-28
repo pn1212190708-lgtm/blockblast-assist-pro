@@ -76,33 +76,41 @@ public class VerifyAll {
                 "Lite Midgame (3 pieces)", "tests/fixtures/lite_midgame_3pieces.png",
                 18, 3, new int[]{3, 2, 3}, new int[]{3, 2, 3}, 3);
 
-        // 2. DragModel physics & closed-loop landing-error self-calibration test
+        // 2. DragModel 2D physics & closed-loop X/Y landing-error self-calibration test
         BoardReader.Piece p3x3 = mid.pieces[0];
-        DragModel.Plan planTop = DragModel.compute(mid, p3x3, 0, 0,
-                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_Y_SCALE, 620, 95, 720, 1600);
+        DragModel.Plan planTop = DragModel.compute(mid, p3x3, 0, 5,
+                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_X_SCALE, DragModel.DEFAULT_Y_SCALE,
+                620, 95, 720, 1600);
         DragModel.Plan planBot = DragModel.compute(mid, p3x3, 5, 0,
-                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_Y_SCALE, 620, 95, 720, 1600);
+                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_X_SCALE, DragModel.DEFAULT_Y_SCALE,
+                620, 95, 720, 1600);
         if (planTop.dstY >= planBot.dstY || planTop.moveMs <= planBot.moveMs) {
             throw new AssertionError("DragModel projection/timing monotonic invariant failed!");
         }
-        // Simulate landing 1 row TOO HIGH on row 1 (landed at row 0 -> errRow = -1): yScale must decrease
-        long before = 0L;
-        long afterHigh = p3x3.placementMask(0, 2);
-        DragModel.Calibration calHigh = DragModel.refineFromLanding(
-                before, afterHigh, p3x3, 1, 2, 1.60f, 0.85f);
-        if (!calHigh.adjusted || calHigh.actualRow != 0 || calHigh.actualCol != 2 || calHigh.yScale >= 0.85f) {
-            throw new AssertionError("Closed-loop calibration failed to reduce yScale on high landing!");
+        // Horizontal gain must scale dstX inward (less than raw targetCenterX when dragging right from slot 0)
+        if (planTop.dstX >= mid.targetCenterX(p3x3, 5)) {
+            throw new AssertionError("DragModel 2D xScale did not scale horizontal travel!");
+        }
+        // Simulate landing 1 row TOO HIGH on row 1 and 1 col TOO FAR RIGHT on col 4 (overshot X & Y):
+        BoardReader.State emptyState = new BoardReader.State(
+                mid.boardLeft, mid.boardTop, mid.boardRight, mid.boardBottom, 0L, 0, mid.pieces);
+        long afterOvershoot = p3x3.placementMask(0, 5);
+        DragModel.Calibration calOver = DragModel.refineFromLanding(
+                emptyState, afterOvershoot, p3x3, 1, 4, 1.70f, 0.78f, 0.78f);
+        if (!calOver.adjusted || calOver.actualRow != 0 || calOver.actualCol != 5
+                || calOver.yScale >= 0.78f || calOver.xScale >= 0.78f) {
+            throw new AssertionError("Closed-loop 2D calibration failed to reduce xScale & yScale on overshoot!");
         }
         // Simulate landing 1 row TOO LOW on row 5 (landed at row 6 -> errRow = +1): liftCells must decrease
         BoardReader.Piece p2x2 = new BoardReader.Piece(2, 2, 3 | (3 << 5), 4, 300, 1180, 370, 1250);
         long afterLow = p2x2.placementMask(6, 2);
         DragModel.Calibration calLow = DragModel.refineFromLanding(
-                before, afterLow, p2x2, 5, 2, 2.00f, 0.80f);
+                emptyState, afterLow, p2x2, 5, 2, 2.00f, 0.70f, 0.66f);
         if (!calLow.adjusted || calLow.actualRow != 6 || calLow.liftCells >= 2.00f) {
             throw new AssertionError("Closed-loop calibration failed to reduce liftCells on low landing!");
         }
-        System.out.printf("[PASS] %-28s topDstY=%d botDstY=%d calHighY=%.3f calLowLift=%.2f%n",
-                "DragModel + Closed-Loop", planTop.dstY, planBot.dstY, calHigh.yScale, calLow.liftCells);
+        System.out.printf("[PASS] %-28s topDst=(%d,%d) calOver=(X:%.3f,Y:%.3f) calLowLift=%.2f%n",
+                "DragModel 2D + Closed-Loop", planTop.dstX, planTop.dstY, calOver.xScale, calOver.yScale, calLow.liftCells);
 
         // 3. Synthetic 3-Piece Permutation Lookahead Test
         long board = 0L;

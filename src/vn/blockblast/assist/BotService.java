@@ -68,11 +68,11 @@ public class BotService extends AccessibilityService {
     private BoardReader.State lastStable;
     private BoardReader.State lastActed;
     private BoardReader.Piece lastPiece;
-    private long lastBoardMask;
     private int lastMoveRow;
     private int lastMoveCol;
     private int lastLinesCleared;
     private float activeLift;
+    private float activeXScale;
     private float activeYScale;
     private int sameStateRetries;
     private int liftIdx;
@@ -139,15 +139,20 @@ public class BotService extends AccessibilityService {
         return prefs == null ? DragModel.DEFAULT_LIFT_CELLS : prefs.getFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS);
     }
 
+    float getXScale() {
+        return prefs == null ? DragModel.DEFAULT_X_SCALE : prefs.getFloat("x_scale", DragModel.DEFAULT_X_SCALE);
+    }
+
     float getYScale() {
         return prefs == null ? DragModel.DEFAULT_Y_SCALE : prefs.getFloat("y_scale", DragModel.DEFAULT_Y_SCALE);
     }
 
-    static void ensurePrefsV2(SharedPreferences p) {
-        if (p != null && p.getInt("prefs_ver", 1) < 2) {
+    static void ensurePrefsV3(SharedPreferences p) {
+        if (p != null && p.getInt("prefs_ver", 1) < 3) {
             p.edit()
-                    .putInt("prefs_ver", 2)
+                    .putInt("prefs_ver", 3)
                     .putFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS)
+                    .putFloat("x_scale", DragModel.DEFAULT_X_SCALE)
                     .putFloat("y_scale", DragModel.DEFAULT_Y_SCALE)
                     .apply();
         }
@@ -159,7 +164,7 @@ public class BotService extends AccessibilityService {
         live = this;
         wm = getSystemService(WindowManager.class);
         prefs = getSharedPreferences("blockblast_prefs", 0);
-        ensurePrefsV2(prefs);
+        ensurePrefsV3(prefs);
         main.removeCallbacks(poll);
         main.post(poll);
     }
@@ -619,26 +624,30 @@ public class BotService extends AccessibilityService {
             return;
         }
 
-        // Closed-loop auto-calibration: verify exact landing position after board changes!
+        // Closed-loop 2D auto-calibration: verify exact landing (row, col) after board changes!
         if (lastActed != null && !state.sameBoard(lastActed)) {
             if (sameStateRetries > 0 && prefs != null) {
                 prefs.edit()
                         .putFloat("lift_cells", activeLift)
+                        .putFloat("x_scale", activeXScale)
                         .putFloat("y_scale", activeYScale)
                         .apply();
-                logEvent("Khóa thông số kéo: nâng=" + activeLift + " tỉ lệ=" + Math.round(activeYScale * 100) + "%");
+                logEvent("Khóa thông số 2D: nâng=" + activeLift
+                        + " X=" + Math.round(activeXScale * 100) + "% Y=" + Math.round(activeYScale * 100) + "%");
             } else if (lastPiece != null && lastLinesCleared == 0 && prefs != null) {
                 DragModel.Calibration cal = DragModel.refineFromLanding(
-                        lastBoardMask, state.boardMask, lastPiece,
-                        lastMoveRow, lastMoveCol, activeLift, activeYScale);
+                        lastActed, state.boardMask, lastPiece,
+                        lastMoveRow, lastMoveCol, activeLift, activeXScale, activeYScale);
                 if (cal.adjusted) {
                     prefs.edit()
                             .putFloat("lift_cells", cal.liftCells)
+                            .putFloat("x_scale", cal.xScale)
                             .putFloat("y_scale", cal.yScale)
                             .apply();
-                    logEvent("Tự hiệu chỉnh: rơi (" + (cal.actualRow + 1) + "," + (cal.actualCol + 1)
+                    logEvent("Tự hiệu chỉnh 2D: rơi (" + (cal.actualRow + 1) + "," + (cal.actualCol + 1)
                             + ") ≠ (" + (lastMoveRow + 1) + "," + (lastMoveCol + 1)
-                            + ") → nâng=" + cal.liftCells + " tỉ lệ=" + Math.round(cal.yScale * 100) + "%");
+                            + ") → nâng=" + cal.liftCells
+                            + " X=" + Math.round(cal.xScale * 100) + "% Y=" + Math.round(cal.yScale * 100) + "%");
                 }
             }
             lastActed = null;
@@ -655,14 +664,16 @@ public class BotService extends AccessibilityService {
         }
 
         float liftCells = getLiftCells();
+        float xScale = getXScale();
         float yScale = getYScale();
         if (lastActed != null && state.sameBoard(lastActed)) {
             sameStateRetries++;
             float[] cand = DragModel.SNAPBACK_CANDIDATES[liftIdx % DragModel.SNAPBACK_CANDIDATES.length];
             liftIdx = (liftIdx + 1) % DragModel.SNAPBACK_CANDIDATES.length;
             liftCells = cand[0];
-            yScale = cand[1];
-            status("Tự cân chỉnh (" + liftCells + " ô · " + Math.round(yScale * 100) + "%)…");
+            xScale = cand[1];
+            yScale = cand[2];
+            status("Tự cân chỉnh (" + liftCells + " · " + Math.round(xScale * 100) + "%/" + Math.round(yScale * 100) + "%)…");
         } else {
             lastActed = state;
             sameStateRetries = 0;
@@ -670,9 +681,9 @@ public class BotService extends AccessibilityService {
 
         BoardReader.Piece p = state.pieces[move.pieceIdx];
         activeLift = liftCells;
+        activeXScale = xScale;
         activeYScale = yScale;
         lastPiece = p;
-        lastBoardMask = state.boardMask;
         lastMoveRow = move.row;
         lastMoveCol = move.col;
         lastLinesCleared = move.linesCleared;
@@ -680,7 +691,7 @@ public class BotService extends AccessibilityService {
         int baseDragMs = (speed == SPEED_TURBO) ? 440 : (speed == SPEED_SAFE ? 880 : 620);
         int holdMs = (speed == SPEED_TURBO) ? 55 : 95;
         DragModel.Plan plan = DragModel.compute(state, p, move.row, move.col,
-                liftCells, yScale, baseDragMs, holdMs, w, h);
+                liftCells, xScale, yScale, baseDragMs, holdMs, w, h);
         lastStable = null;
 
         movesDone++;
@@ -688,8 +699,8 @@ public class BotService extends AccessibilityService {
         status("Đặt #" + (move.pieceIdx + 1) + " → (" + (move.row + 1) + "," + (move.col + 1) + ")" + clearTag);
 
         int settleMs = move.linesCleared > 0
-                ? (speed == SPEED_TURBO ? 580 : 880)
-                : (speed == SPEED_TURBO ? 360 : 540);
+                ? (speed == SPEED_TURBO ? 680 : 1050)
+                : (speed == SPEED_TURBO ? 380 : 560);
         dispatchDrag(plan, token, settleMs);
     }
 
