@@ -1,0 +1,23 @@
+name: Build & Verify BlockBlast Assist Pro
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Run Golden Dataset Evals & Build APK
+        run: chmod +x build.sh && ./build.sh
+      - name: Upload Verified APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: BlockBlastAssist_1.0
+          path: build/BlockBlastAssist_1.0.apk
