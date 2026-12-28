@@ -120,14 +120,17 @@ final class BoardReader {
         if (bg == null) return null;
         int bgR = bg[0], bgG = bg[1], bgB = bg[2];
 
-        // 1. Locate 8x8 dark-navy board bounding box
+        // 1. Locate 8x8 dark-navy board bounding box using longest contiguous board-row band
         int scanY0 = (int) (h * 0.16f);
         int scanY1 = (int) (h * 0.72f);
         int scanX0 = (int) (w * 0.02f);
         int scanX1 = (int) (w * 0.98f);
+        int maxRows = (scanY1 - scanY0) / 2 + 2;
+        int[] rowMinXs = new int[maxRows];
+        int[] rowMaxXs = new int[maxRows];
+        boolean[] rowOk = new boolean[maxRows];
+        int nRows = 0;
 
-        int bMinX = w, bMaxX = -1, bMinY = h, bMaxY = -1;
-        int boardRows = 0;
         for (int y = scanY0; y < scanY1; y += 2) {
             int rowOff = y * w;
             int rowMinX = w, rowMaxX = -1, insideCnt = 0;
@@ -140,16 +143,68 @@ final class BoardReader {
                 }
             }
             if (insideCnt >= (w * 0.35f) / 2) {
-                boardRows++;
-                if (rowMinX < bMinX) bMinX = rowMinX;
-                if (rowMaxX > bMaxX) bMaxX = rowMaxX;
-                if (y < bMinY) bMinY = y;
-                if (y > bMaxY) bMaxY = y;
+                rowOk[nRows] = true;
+                rowMinXs[nRows] = rowMinX;
+                rowMaxXs[nRows] = rowMaxX;
+            }
+            nRows++;
+        }
+
+        // Find longest contiguous run of valid board rows (tolerate up to ~0.4 cell gap for seams/tutorial hand)
+        int maxGap = Math.max(14, w / 48);
+        int bestStart = -1, bestEnd = -1, bestLen = 0;
+        int curStart = -1, curEnd = -1, gap = 0;
+        for (int i = 0; i < nRows; i++) {
+            if (rowOk[i]) {
+                if (curStart < 0) curStart = i;
+                curEnd = i;
+                gap = 0;
+            } else if (curStart >= 0) {
+                gap++;
+                if (gap > maxGap) {
+                    int len = curEnd - curStart + 1;
+                    if (len > bestLen) {
+                        bestLen = len;
+                        bestStart = curStart;
+                        bestEnd = curEnd;
+                    }
+                    curStart = -1;
+                    curEnd = -1;
+                    gap = 0;
+                }
             }
         }
+        if (curStart >= 0) {
+            int len = curEnd - curStart + 1;
+            if (len > bestLen) {
+                bestLen = len;
+                bestStart = curStart;
+                bestEnd = curEnd;
+            }
+        }
+        if (bestLen < 40) return null;
+
+        int bMinY = scanY0 + bestStart * 2;
+        int bMaxY = scanY0 + bestEnd * 2;
+        int[] xsL = new int[bestLen];
+        int[] xsR = new int[bestLen];
+        int validCnt = 0;
+        for (int i = bestStart; i <= bestEnd; i++) {
+            if (rowOk[i]) {
+                xsL[validCnt] = rowMinXs[i];
+                xsR[validCnt] = rowMaxXs[i];
+                validCnt++;
+            }
+        }
+        if (validCnt < 40) return null;
+        Arrays.sort(xsL, 0, validCnt);
+        Arrays.sort(xsR, 0, validCnt);
+        // 10th/90th percentile edges resist stray particles or notification edges
+        int bMinX = xsL[validCnt / 10];
+        int bMaxX = xsR[validCnt - 1 - validCnt / 10];
         int bw = bMaxX - bMinX + 1;
         int bh = bMaxY - bMinY + 1;
-        if (boardRows < 40 || bw < w * 0.72f || bw > w * 0.98f) return null;
+        if (bw < w * 0.72f || bw > w * 0.98f) return null;
         if (Math.abs(bw - bh) > w * 0.07f) return null;
 
         // 2. Sample 8x8 board cells into 64-bit bitmask
@@ -167,7 +222,7 @@ final class BoardReader {
                     int rowOff = sy * w;
                     for (int dx = -2; dx <= 2; dx++) {
                         int sx = Math.min(w - 1, Math.max(0, Math.round(cx + dx * cellW * 0.11f)));
-                        if (isRealBlockPixel(px.data[rowOff + sx])) {
+                        if (isRealBlockPixel(px.data[rowOff + sx], bgR, bgG, bgB)) {
                             blockPx++;
                         }
                     }
@@ -328,19 +383,20 @@ final class BoardReader {
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
         // Dark navy empty cell (significantly darker than outer blue background)
-        if (r < 45 && g < 58 && b < 102 && (bgB - b) > 18) return true;
+        if (r < 48 && g < 62 && b < 108 && (bgB - b) > 18) return true;
         // Real bright saturated block inside board
-        return isRealBlockPixel(rgb);
+        return isRealBlockPixel(rgb, bgR, bgG, bgB);
     }
 
     /**
-     * Real 3D-beveled Block Blast tile: high brightness + vivid saturation,
+     * Real 3D-beveled Block Blast tile: distinct from outer background, high brightness + vivid saturation,
      * excluding dim translucent blue tutorial ghosts (max <= 145) and white tutorial gloves (min >= 175).
      */
-    private static boolean isRealBlockPixel(int rgb) {
+    private static boolean isRealBlockPixel(int rgb, int bgR, int bgG, int bgB) {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
+        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 55) return false;
         int mx = Math.max(r, Math.max(g, b));
         int mn = Math.min(r, Math.min(g, b));
         return mx >= 145 && (mx - mn) >= 52 && mn < 175;

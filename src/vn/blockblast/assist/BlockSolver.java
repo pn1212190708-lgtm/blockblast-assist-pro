@@ -18,6 +18,7 @@ final class BlockSolver {
     static final long[] ROW_MASKS = new long[8];
     static final long[] COL_MASKS = new long[8];
     static final long[] SQ3_MASKS = new long[36]; // all 36 possible 3x3 squares on 8x8 board
+    static final long[] LINE5_MASKS = new long[64]; // all 32 1x5 + 32 5x1 lanes
 
     static {
         for (int r = 0; r < 8; r++) {
@@ -38,6 +39,19 @@ final class BlockSolver {
                     }
                 }
                 SQ3_MASKS[idx++] = m;
+            }
+        }
+        int lidx = 0;
+        for (int r = 0; r < 8; r++) {
+            for (int c = 0; c <= 3; c++) {
+                LINE5_MASKS[lidx++] = 0x1FL << (r * 8 + c);
+            }
+        }
+        for (int c = 0; c < 8; c++) {
+            for (int r = 0; r <= 3; r++) {
+                long m = 0L;
+                for (int dr = 0; dr < 5; dr++) m |= 1L << ((r + dr) * 8 + c);
+                LINE5_MASKS[lidx++] = m;
             }
         }
     }
@@ -137,7 +151,7 @@ final class BlockSolver {
 
         Move bestMove = null;
         int[] lineBuf = new int[1];
-        final int BEAM = 24;
+        final int BEAM = 40;
 
         for (int[] perm : perms) {
             List<Candidate> beam = new ArrayList<>();
@@ -198,24 +212,27 @@ final class BlockSolver {
     }
 
     /**
-     * Pro Block Blast board evaluation:
-     * - Strongly rewards multi-line clears & low cell count
-     * - Preserves 3x3 open squares (prevents death by 3x3 block!)
+     * Pro Max Block Blast board evaluation:
+     * - Strongly rewards multi-line clears, streak continuation, and low cell count
+     * - Preserves 3x3 open squares AND 1x5/5x1 open lanes (prevents death by big blocks!)
      * - Penalizes isolated 1x1 holes and rough jagged transitions
      */
     static int evaluateBoard(long b, int totalLinesCleared, int lastStepLines) {
         int score = 0;
 
-        // 1. Line clears + multi-line combo bonus
-        score += totalLinesCleared * 420;
+        // 1. Line clears + multi-line combo + streak bonus
+        score += totalLinesCleared * 450;
+        if (totalLinesCleared >= 1) {
+            score += 220; // keep combo streak alive across turns
+        }
         if (lastStepLines >= 2) {
-            score += lastStepLines * lastStepLines * 320;
+            score += lastStepLines * lastStepLines * 340;
         }
 
         // 2. Empty space reward (fewer occupied cells = safer)
         int occupied = Long.bitCount(b);
-        score += (64 - occupied) * 55;
-        if (occupied == 0) score += 2500; // All-Clear bonus!
+        score += (64 - occupied) * 58;
+        if (occupied == 0) score += 2600; // All-Clear bonus!
 
         // 3. Contiguous 3x3 open region bonus (critical for surviving 3x3 blocks)
         int open3x3 = 0;
@@ -223,12 +240,25 @@ final class BlockSolver {
             if ((b & sq) == 0L) open3x3++;
         }
         if (open3x3 > 0) {
-            score += 420 + Math.min(open3x3, 8) * 35;
+            score += 440 + Math.min(open3x3, 8) * 35;
         } else {
-            score -= 600;
+            score -= 650;
         }
 
-        // 4. Roughness (row & column transitions) + trapped 1x1 hole penalty
+        // 4. Contiguous 1x5 / 5x1 open lane bonus (critical for surviving 5-bars)
+        int openH5 = 0, openV5 = 0;
+        for (int i = 0; i < 32; i++) {
+            if ((b & LINE5_MASKS[i]) == 0L) openH5++;
+        }
+        for (int i = 32; i < 64; i++) {
+            if ((b & LINE5_MASKS[i]) == 0L) openV5++;
+        }
+        if (openH5 > 0) score += 160 + Math.min(openH5, 6) * 14;
+        else score -= 240;
+        if (openV5 > 0) score += 160 + Math.min(openV5, 6) * 14;
+        else score -= 240;
+
+        // 5. Roughness (row & column transitions) + trapped 1x1 hole penalty
         int transitions = 0;
         int holes = 0;
         for (int r = 0; r < 8; r++) {
@@ -253,7 +283,7 @@ final class BlockSolver {
             }
         }
         score -= transitions * 22;
-        score -= holes * 160;
+        score -= holes * 170;
         return score;
     }
 }

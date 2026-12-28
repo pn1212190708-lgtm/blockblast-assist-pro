@@ -39,7 +39,7 @@ final class ScreenActions {
                 || s.startsWith("com.applovin.")
                 || s.startsWith("com.google.android.gms.ads.")
                 || s.startsWith("com.unity3d.ads.")
-                || s.startsWith("com.bytedance.sdk.openadsdk.")
+                || s.startsWith("com.bytedance.")
                 || s.startsWith("com.mbridge.")
                 || s.startsWith("com.vungle.")
                 || s.startsWith("com.ironsource.")
@@ -47,7 +47,20 @@ final class ScreenActions {
                 || s.startsWith("com.moloco.")
                 || s.startsWith("com.fyber.")
                 || s.startsWith("com.pangle.")
-                || s.startsWith("sg.bigo.ads.");
+                || s.startsWith("sg.bigo.ads.")
+                || s.startsWith("com.amazon.aps.")
+                || s.startsWith("com.amazon.device.ads.")
+                || s.startsWith("com.facebook.ads.")
+                || s.startsWith("com.hs.adx.")
+                || s.startsWith("org.cocos2dx.javascript.fillad.");
+    }
+
+    static boolean isGamePkg(String pkg) {
+        String s = norm(pkg);
+        return s.equals("com.blockblast.lite")
+                || s.equals("com.block.juggle")
+                || s.contains("blockblast")
+                || s.contains("block.juggle");
     }
 
     static boolean isAdRedirectPkg(String pkg) {
@@ -98,7 +111,10 @@ final class ScreenActions {
                                  int depth, int[] visited, boolean forAd) {
         if (node == null || depth > 14 || visited[0] > 160) return null;
         visited[0]++;
-        if (expectedPkg != null && !expectedPkg.equals(norm(node.getPackageName()))) return null;
+        if (expectedPkg != null) {
+            String np = norm(node.getPackageName());
+            if (!expectedPkg.equals(np) && !isGamePkg(np)) return null;
+        }
         if (node.isVisibleToUser() && node.isEnabled()) {
             String text = norm(node.getText());
             String desc = norm(node.getContentDescription());

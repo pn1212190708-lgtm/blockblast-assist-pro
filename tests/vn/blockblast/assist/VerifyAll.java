@@ -12,48 +12,107 @@ public class VerifyAll {
         return new BoardReader.Pixels(data, w, h);
     }
 
-    public static void main(String[] args) throws Exception {
-        // 1. Real Block Blast! tutorial screenshot (cross + ghost preview + white hand + 2x2 tray piece)
-        BoardReader.Pixels px = load("tests/fixtures/tutorial_cross.png");
+    static BoardReader.State verifyFixture(String label, String path,
+                                           int expectedFilled, int expectedPieces,
+                                           int[] expectedRows, int[] expectedCols,
+                                           int expectedMinPlaced) throws Exception {
+        BoardReader.Pixels px = load(path);
         long t0 = System.nanoTime();
         BoardReader.State st = BoardReader.read(px);
         long t1 = System.nanoTime();
-        if (st == null) throw new AssertionError("Tutorial board read returned NULL!");
+        if (st == null) throw new AssertionError(label + ": BoardReader.read returned NULL!");
         BlockSolver.Move m = BlockSolver.solve(st);
         long t2 = System.nanoTime();
         long readMs = (t1 - t0) / 1_000_000L;
         long solveMs = (t2 - t1) / 1_000_000L;
 
-        // Cross has 4 arms of 2x3 = 24 filled cells; center 2x2 is empty (ghost + hand ignored!)
-        if (st.filledCount != 24) {
-            throw new AssertionError("Expected 24 filled cells on cross board, got " + st.filledCount);
+        if (st.filledCount != expectedFilled) {
+            throw new AssertionError(label + ": expected filled=" + expectedFilled + ", got " + st.filledCount);
         }
-        if (st.pieces.length != 1 || st.pieces[0].rows != 2 || st.pieces[0].cols != 2 || st.pieces[0].cellCount != 4) {
-            throw new AssertionError("Expected 1 tray 2x2 piece, got count=" + st.pieces.length);
+        if (st.pieces.length != expectedPieces) {
+            throw new AssertionError(label + ": expected pieces=" + expectedPieces + ", got " + st.pieces.length);
         }
-        if (m == null || m.row != 3 || m.col != 3 || m.linesCleared != 4) {
-            throw new AssertionError("Expected move (3,3) clearing 4 lines, got "
-                    + (m == null ? "null" : "(" + m.row + "," + m.col + ") lines=" + m.linesCleared));
+        for (int i = 0; i < expectedPieces; i++) {
+            BoardReader.Piece p = st.pieces[i];
+            if (p.rows != expectedRows[i] || p.cols != expectedCols[i]) {
+                throw new AssertionError(label + ": piece #" + i + " expected "
+                        + expectedRows[i] + "x" + expectedCols[i] + ", got " + p.rows + "x" + p.cols);
+            }
         }
-        System.out.printf("[PASS] %-28s filled=%2d pieces=%d move=(%d,%d) clear=%d lines (%2dms+%2dms)%n",
-                "Real Tutorial (Cross+Hand)", st.filledCount, st.pieces.length, m.row, m.col, m.linesCleared, readMs, solveMs);
+        if (m == null || m.placedCount < expectedMinPlaced) {
+            throw new AssertionError(label + ": solver failed! move=" + m);
+        }
+        long pm = st.pieces[m.pieceIdx].placementMask(m.row, m.col);
+        if ((st.boardMask & pm) != 0L) {
+            throw new AssertionError(label + ": solver produced overlapping move!");
+        }
+        if (readMs + solveMs > 120L) {
+            throw new AssertionError(label + ": latency budget exceeded: " + (readMs + solveMs) + "ms");
+        }
+        System.out.printf("[PASS] %-28s filled=%2d pieces=%d move=#%d->(%d,%d) clear=%d (%2dms+%2dms)%n",
+                label, st.filledCount, st.pieces.length, m.pieceIdx + 1, m.row, m.col, m.linesCleared, readMs, solveMs);
+        return st;
+    }
 
-        // 2. Synthetic 3-Piece Permutation Lookahead Test:
-        //    Piece 0 = 3x3 square (cannot fit initially!)
-        //    Piece 1 = 1x2 horizontal bar (completes row 0 + row 1? Here fills col 6..7 of row 0,1,2 -> wait:
-        //    fill row 0 cols 0..5, row 1 cols 0..7, row 2 cols 0..7 except col 6..7 on row 0;
-        //    actually fill every 3x3 region with 1 blocker in row 0..7 except clear row 0..2 opens a 3x3!)
+    public static void main(String[] args) throws Exception {
+        // 1. Real Golden Dataset Screenshots (com.block.juggle + com.blockblast.lite)
+        BoardReader.State tut = verifyFixture(
+                "Tutorial (Cross+Hand)", "tests/fixtures/tutorial_cross.png",
+                24, 1, new int[]{2}, new int[]{2}, 1);
+        BlockSolver.Move tm = BlockSolver.solve(tut);
+        if (tm.row != 3 || tm.col != 3 || tm.linesCleared != 4) {
+            throw new AssertionError("Tutorial must clear 4 lines at (3,3), got (" + tm.row + "," + tm.col + ")");
+        }
+
+        verifyFixture(
+                "Lite Cross (2 pieces)", "tests/fixtures/lite_cross_2pieces.png",
+                33, 2, new int[]{2, 3}, new int[]{2, 3}, 2);
+
+        verifyFixture(
+                "Lite Empty (2x 3x3)", "tests/fixtures/lite_empty_2pieces.png",
+                0, 2, new int[]{3, 3}, new int[]{3, 3}, 2);
+
+        BoardReader.State mid = verifyFixture(
+                "Lite Midgame (3 pieces)", "tests/fixtures/lite_midgame_3pieces.png",
+                18, 3, new int[]{3, 2, 3}, new int[]{3, 2, 3}, 3);
+
+        // 2. DragModel physics & closed-loop landing-error self-calibration test
+        BoardReader.Piece p3x3 = mid.pieces[0];
+        DragModel.Plan planTop = DragModel.compute(mid, p3x3, 0, 0,
+                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_Y_SCALE, 620, 95, 720, 1600);
+        DragModel.Plan planBot = DragModel.compute(mid, p3x3, 5, 0,
+                DragModel.DEFAULT_LIFT_CELLS, DragModel.DEFAULT_Y_SCALE, 620, 95, 720, 1600);
+        if (planTop.dstY >= planBot.dstY || planTop.moveMs <= planBot.moveMs) {
+            throw new AssertionError("DragModel projection/timing monotonic invariant failed!");
+        }
+        // Simulate landing 1 row TOO HIGH on row 1 (landed at row 0 -> errRow = -1): yScale must decrease
+        long before = 0L;
+        long afterHigh = p3x3.placementMask(0, 2);
+        DragModel.Calibration calHigh = DragModel.refineFromLanding(
+                before, afterHigh, p3x3, 1, 2, 1.60f, 0.85f);
+        if (!calHigh.adjusted || calHigh.actualRow != 0 || calHigh.actualCol != 2 || calHigh.yScale >= 0.85f) {
+            throw new AssertionError("Closed-loop calibration failed to reduce yScale on high landing!");
+        }
+        // Simulate landing 1 row TOO LOW on row 5 (landed at row 6 -> errRow = +1): liftCells must decrease
+        BoardReader.Piece p2x2 = new BoardReader.Piece(2, 2, 3 | (3 << 5), 4, 300, 1180, 370, 1250);
+        long afterLow = p2x2.placementMask(6, 2);
+        DragModel.Calibration calLow = DragModel.refineFromLanding(
+                before, afterLow, p2x2, 5, 2, 2.00f, 0.80f);
+        if (!calLow.adjusted || calLow.actualRow != 6 || calLow.liftCells >= 2.00f) {
+            throw new AssertionError("Closed-loop calibration failed to reduce liftCells on low landing!");
+        }
+        System.out.printf("[PASS] %-28s topDstY=%d botDstY=%d calHighY=%.3f calLowLift=%.2f%n",
+                "DragModel + Closed-Loop", planTop.dstY, planBot.dstY, calHigh.yScale, calLow.liftCells);
+
+        // 3. Synthetic 3-Piece Permutation Lookahead Test
         long board = 0L;
-        // Put 1 blocker in every 3x3 unless row 2 is cleared!
-        // Put blockers at (2,0..5) and (5,2), (5,5) so NO 3x3 exists until row 2 is cleared!
         for (int c = 0; c < 6; c++) board |= 1L << (2 * 8 + c);
         board |= (1L << (5 * 8 + 2)) | (1L << (5 * 8 + 5));
-        // Now NO 3x3 fits anywhere on the board (rows 0..2 blocked by row 2; rows 3..5 blocked by (5,2)&(5,5); rows 5..7 blocked by (5,2)&(5,5))!
-        BoardReader.Piece p3x3 = new BoardReader.Piece(3, 3, (7) | (7 << 5) | (7 << 10), 9, 0, 0, 60, 60);
-        BoardReader.Piece p1x2 = new BoardReader.Piece(1, 2, 3, 2, 100, 0, 140, 20);
-        BoardReader.Piece p1x1 = new BoardReader.Piece(1, 1, 1, 1, 200, 0, 220, 20);
+        BoardReader.Piece sp3x3 = new BoardReader.Piece(3, 3, (7) | (7 << 5) | (7 << 10), 9, 0, 0, 60, 60);
+        BoardReader.Piece sp1x2 = new BoardReader.Piece(1, 2, 3, 2, 100, 0, 140, 20);
+        BoardReader.Piece sp1x1 = new BoardReader.Piece(1, 1, 1, 1, 200, 0, 220, 20);
         BoardReader.State syn = new BoardReader.State(0, 0, 640, 640, board, Long.bitCount(board),
-                new BoardReader.Piece[]{p3x3, p1x2, p1x1});
+                new BoardReader.Piece[]{sp3x3, sp1x2, sp1x1});
         long st0 = System.nanoTime();
         BlockSolver.Move sm = BlockSolver.solve(syn);
         long st1 = System.nanoTime();
@@ -64,14 +123,20 @@ public class VerifyAll {
         System.out.printf("[PASS] %-28s reordered piece #%d -> (%d,%d) placed=3/3 (%2dms)%n",
                 "3-Piece Lookahead Reorder", sm.pieceIdx + 1, sm.row, sm.col, (st1 - st0) / 1_000_000L);
 
-        // 3. Ad-redirect & Forbidden Guard Test
-        if (!ScreenActions.isAdRedirectPkg("com.android.vending")
+        // 4. Ad SDK Whitelist, Multi-Package & Forbidden Guards
+        if (!ScreenActions.isGamePkg("com.blockblast.lite")
+                || !ScreenActions.isGamePkg("com.block.juggle")
+                || !ScreenActions.isAdWindow("com.amazon.aps.ads.activity.ApsInterstitialActivity")
+                || !ScreenActions.isAdWindow("com.hs.adx.hella.activity.FullScreenActivity")
+                || !ScreenActions.isAdWindow("org.cocos2dx.javascript.fillad.FillAdActivity")
+                || !ScreenActions.isAdWindow("com.facebook.ads.AudienceNetworkActivity")
+                || !ScreenActions.isAdRedirectPkg("com.android.vending")
                 || !ScreenActions.isAdRedirectPkg("com.android.chrome")
-                || ScreenActions.isAdRedirectPkg("com.block.juggle")
+                || ScreenActions.isAdRedirectPkg("com.blockblast.lite")
                 || !ScreenActions.isForbidden("cài đặt")
                 || !ScreenActions.isForbidden("Install now")) {
-            throw new AssertionError("ScreenActions safety guard failed!");
+            throw new AssertionError("ScreenActions safety/ad guard failed!");
         }
-        System.out.println("[PASS] Ad-redirect recovery & Install/Shop forbidden guards verified!");
+        System.out.println("[PASS] Multi-package, Ad SDK whitelist, Redirect & Forbidden guards verified!");
     }
 }

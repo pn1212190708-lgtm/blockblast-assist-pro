@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private TextView txtState;
     private TextView txtLift;
+    private TextView txtYScale;
     private Button btnPrimary;
     private Button[] speedBtns;
 
@@ -49,6 +50,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("blockblast_prefs", 0);
+        BotService.ensurePrefsV2(prefs);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(BG);
@@ -60,7 +62,7 @@ public class MainActivity extends Activity {
 
         // Hero card
         LinearLayout hero = card(root, INK, 0);
-        text(hero, "BLOCKBLAST ASSIST   /   1.0  (SPEC-KIT)", 12, ACCENT, true, 0).setLetterSpacing(0.08f);
+        text(hero, "BLOCKBLAST ASSIST   /   2.0 PRO MAX", 12, ACCENT, true, 0).setLetterSpacing(0.08f);
         text(hero, "Block Blast! Auto-Solver 8×8", 22, WHITE, true, 6);
         txtState = text(hero, "", 13, 0xFFCBD5E1, false, 4);
 
@@ -69,12 +71,13 @@ public class MainActivity extends Activity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
             } else {
                 BotService.live.arm();
-                Intent launch = getPackageManager().getLaunchIntentForPackage(BotService.GAME_PKG);
+                String pkg = BotService.resolveInstalledGamePkg(this);
+                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
                 if (launch != null) {
                     launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(launch);
                 } else {
-                    Toast.makeText(this, "Chưa cài Block Blast! (com.block.juggle)", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "Chưa cài Block Blast! / Block Blast Lite", Toast.LENGTH_SHORT).show();
                 }
             }
         });
@@ -108,25 +111,36 @@ public class MainActivity extends Activity {
         }
         speedCard.addView(spRow);
 
-        // Drag lift calibration card
+        // Drag calibration card (Lift + Y-Scale with closed-loop auto-calibration)
         LinearLayout liftCard = card(root, CARD, 12);
-        text(liftCard, "Độ nâng ngón tay (Auto-Calibrate)", 15, INK, true, 0);
+        text(liftCard, "Cân chỉnh kéo thả (Auto-Calibrate)", 15, INK, true, 0);
         txtLift = text(liftCard, "", 13, SUB, false, 4);
         LinearLayout lRow = new LinearLayout(this);
         lRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams llp = new LinearLayout.LayoutParams(-1, -2);
         llp.topMargin = dp(this, 8);
         lRow.setLayoutParams(llp);
-        Button btnMinus = smallBtn("- 0.2 ô", 0xFFE2E8F0, INK, v -> adjustLift(-0.20f));
-        Button btnReset = smallBtn("Mặc định (2.4)", 0xFFE2E8F0, INK, v -> {
-            prefs.edit().putFloat("lift_cells", 2.40f).apply();
+        lRow.addView(smallBtn("- 0.1 ô", 0xFFE2E8F0, INK, v -> adjustLift(-0.10f)));
+        lRow.addView(smallBtn("Mặc định (1.6)", 0xFFE2E8F0, INK, v -> {
+            prefs.edit().putFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS).apply();
             refreshUi();
-        });
-        Button btnPlus = smallBtn("+ 0.2 ô", 0xFFE2E8F0, INK, v -> adjustLift(0.20f));
-        lRow.addView(btnMinus);
-        lRow.addView(btnReset);
-        lRow.addView(btnPlus);
+        }));
+        lRow.addView(smallBtn("+ 0.1 ô", 0xFFE2E8F0, INK, v -> adjustLift(0.10f)));
         liftCard.addView(lRow);
+
+        txtYScale = text(liftCard, "", 13, SUB, false, 10);
+        LinearLayout sRow = new LinearLayout(this);
+        sRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+        slp.topMargin = dp(this, 8);
+        sRow.setLayoutParams(slp);
+        sRow.addView(smallBtn("- 2%", 0xFFE2E8F0, INK, v -> adjustYScale(-0.02f)));
+        sRow.addView(smallBtn("Mặc định (80%)", 0xFFE2E8F0, INK, v -> {
+            prefs.edit().putFloat("y_scale", DragModel.DEFAULT_Y_SCALE).apply();
+            refreshUi();
+        }));
+        sRow.addView(smallBtn("+ 2%", 0xFFE2E8F0, INK, v -> adjustYScale(0.02f)));
+        liftCard.addView(sRow);
 
         // Switches
         LinearLayout optCard = card(root, CARD, 12);
@@ -152,9 +166,14 @@ public class MainActivity extends Activity {
     }
 
     private void adjustLift(float delta) {
-        float cur = prefs.getFloat("lift_cells", 2.40f);
-        float next = Math.max(0f, Math.min(4.0f, Math.round((cur + delta) * 100f) / 100f));
-        prefs.edit().putFloat("lift_cells", next).apply();
+        float cur = prefs.getFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS);
+        prefs.edit().putFloat("lift_cells", DragModel.clampLift(cur + delta)).apply();
+        refreshUi();
+    }
+
+    private void adjustYScale(float delta) {
+        float cur = prefs.getFloat("y_scale", DragModel.DEFAULT_Y_SCALE);
+        prefs.edit().putFloat("y_scale", DragModel.clampYScale(cur + delta)).apply();
         refreshUi();
     }
 
@@ -167,7 +186,7 @@ public class MainActivity extends Activity {
     private void refreshUi() {
         boolean ready = BotService.live != null;
         txtState.setText(ready
-                ? "Trợ năng ĐÃ BẬT · Lookahead 3 khối · Sẵn sàng!"
+                ? "Trợ năng ĐÃ BẬT · Lookahead 3 khối + Tự cân chỉnh vòng kín!"
                 : "Chưa bật Trợ năng · Bấm nút bên dưới để cấp quyền");
         btnPrimary.setText(ready ? "MỞ BLOCK BLAST!" : "BẬT TRỢ NĂNG");
         btnPrimary.setBackground(shape(ready ? 0xFF22C55E : ACCENT, dp(this, 12)));
@@ -177,8 +196,10 @@ public class MainActivity extends Activity {
             speedBtns[i].setBackground(shape(i == sp ? INK : 0xFFE2E8F0, dp(this, 10)));
             speedBtns[i].setTextColor(i == sp ? WHITE : INK);
         }
-        float lift = prefs.getFloat("lift_cells", 2.40f);
-        txtLift.setText(String.format("Độ nâng hiện tại: %.2f ô (tự động cân chỉnh nếu thả trượt)", lift));
+        float lift = prefs.getFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS);
+        float yScale = prefs.getFloat("y_scale", DragModel.DEFAULT_Y_SCALE);
+        txtLift.setText(String.format("Độ nâng ngón tay: %.2f ô (tự hiệu chỉnh khi lệch)", lift));
+        txtYScale.setText(String.format("Tỉ lệ kéo dọc Y: %d%% (Block Blast Lite = 80%%)", Math.round(yScale * 100f)));
     }
 
     private LinearLayout card(LinearLayout parent, int color, int topMarginDp) {

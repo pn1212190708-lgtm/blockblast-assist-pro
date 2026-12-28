@@ -32,15 +32,22 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 
 public class BotService extends AccessibilityService {
-    static final String GAME_PKG = "com.block.juggle";
+    static final String GAME_PKG = "com.blockblast.lite";
+    static final String[] GAME_PKGS = {"com.blockblast.lite", "com.block.juggle"};
     static BotService live;
 
     static final int SPEED_SMART = 0;
     static final int SPEED_TURBO = 1;
     static final int SPEED_SAFE = 2;
 
-    // Candidate finger-lift offsets (in board cells) for closed-loop auto-calibration
-    private static final float[] LIFT_CANDIDATES = {2.40f, 2.00f, 2.80f, 1.55f, 3.20f, 0.00f};
+    static String resolveInstalledGamePkg(android.content.Context ctx) {
+        for (String pkg : GAME_PKGS) {
+            if (ctx.getPackageManager().getLaunchIntentForPackage(pkg) != null) {
+                return pkg;
+            }
+        }
+        return GAME_PKG;
+    }
 
     private WindowManager wm;
     private SharedPreferences prefs;
@@ -60,6 +67,13 @@ public class BotService extends AccessibilityService {
 
     private BoardReader.State lastStable;
     private BoardReader.State lastActed;
+    private BoardReader.Piece lastPiece;
+    private long lastBoardMask;
+    private int lastMoveRow;
+    private int lastMoveCol;
+    private int lastLinesCleared;
+    private float activeLift;
+    private float activeYScale;
     private int sameStateRetries;
     private int liftIdx;
     private int movesDone;
@@ -122,7 +136,21 @@ public class BotService extends AccessibilityService {
     }
 
     float getLiftCells() {
-        return prefs == null ? 2.40f : prefs.getFloat("lift_cells", 2.40f);
+        return prefs == null ? DragModel.DEFAULT_LIFT_CELLS : prefs.getFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS);
+    }
+
+    float getYScale() {
+        return prefs == null ? DragModel.DEFAULT_Y_SCALE : prefs.getFloat("y_scale", DragModel.DEFAULT_Y_SCALE);
+    }
+
+    static void ensurePrefsV2(SharedPreferences p) {
+        if (p != null && p.getInt("prefs_ver", 1) < 2) {
+            p.edit()
+                    .putInt("prefs_ver", 2)
+                    .putFloat("lift_cells", DragModel.DEFAULT_LIFT_CELLS)
+                    .putFloat("y_scale", DragModel.DEFAULT_Y_SCALE)
+                    .apply();
+        }
     }
 
     @Override
@@ -131,6 +159,7 @@ public class BotService extends AccessibilityService {
         live = this;
         wm = getSystemService(WindowManager.class);
         prefs = getSharedPreferences("blockblast_prefs", 0);
+        ensurePrefsV2(prefs);
         main.removeCallbacks(poll);
         main.post(poll);
     }
@@ -183,7 +212,7 @@ public class BotService extends AccessibilityService {
     }
 
     private boolean isTargetGame(String pkg) {
-        return GAME_PKG.equals(pkg) || pkg.contains("block.juggle") || pkg.contains("blockblast");
+        return ScreenActions.isGamePkg(pkg);
     }
 
     private boolean isRecoverableAdRedirect(String pkg) {
@@ -360,6 +389,7 @@ public class BotService extends AccessibilityService {
         scanOnly = scan;
         lastStable = null;
         lastActed = null;
+        lastPiece = null;
         sameStateRetries = 0;
         liftIdx = 0;
         movesDone = 0;
@@ -381,6 +411,7 @@ public class BotService extends AccessibilityService {
         scanOnly = false;
         lastStable = null;
         lastActed = null;
+        lastPiece = null;
         awayCount = 0;
         adRedirectRetries = 0;
         main.removeCallbacks(tick);
@@ -424,7 +455,7 @@ public class BotService extends AccessibilityService {
             } else if (adRedirectRetries <= 6) {
                 status("Mở lại Block Blast…");
                 try {
-                    Intent launch = getPackageManager().getLaunchIntentForPackage(GAME_PKG);
+                    Intent launch = getPackageManager().getLaunchIntentForPackage(resolveInstalledGamePkg(this));
                     if (launch != null) {
                         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
                         startActivity(launch);
@@ -588,14 +619,30 @@ public class BotService extends AccessibilityService {
             return;
         }
 
-        // Closed-loop auto-calibration: if board changed after last drag, lock in working liftCells!
+        // Closed-loop auto-calibration: verify exact landing position after board changes!
         if (lastActed != null && !state.sameBoard(lastActed)) {
             if (sameStateRetries > 0 && prefs != null) {
-                float worked = LIFT_CANDIDATES[liftIdx % LIFT_CANDIDATES.length];
-                prefs.edit().putFloat("lift_cells", worked).apply();
-                logEvent("Auto-calibrated liftCells=" + worked);
+                prefs.edit()
+                        .putFloat("lift_cells", activeLift)
+                        .putFloat("y_scale", activeYScale)
+                        .apply();
+                logEvent("Khóa thông số kéo: nâng=" + activeLift + " tỉ lệ=" + Math.round(activeYScale * 100) + "%");
+            } else if (lastPiece != null && lastLinesCleared == 0 && prefs != null) {
+                DragModel.Calibration cal = DragModel.refineFromLanding(
+                        lastBoardMask, state.boardMask, lastPiece,
+                        lastMoveRow, lastMoveCol, activeLift, activeYScale);
+                if (cal.adjusted) {
+                    prefs.edit()
+                            .putFloat("lift_cells", cal.liftCells)
+                            .putFloat("y_scale", cal.yScale)
+                            .apply();
+                    logEvent("Tự hiệu chỉnh: rơi (" + (cal.actualRow + 1) + "," + (cal.actualCol + 1)
+                            + ") ≠ (" + (lastMoveRow + 1) + "," + (lastMoveCol + 1)
+                            + ") → nâng=" + cal.liftCells + " tỉ lệ=" + Math.round(cal.yScale * 100) + "%");
+                }
             }
             lastActed = null;
+            lastPiece = null;
             sameStateRetries = 0;
         }
 
@@ -608,50 +655,82 @@ public class BotService extends AccessibilityService {
         }
 
         float liftCells = getLiftCells();
+        float yScale = getYScale();
         if (lastActed != null && state.sameBoard(lastActed)) {
             sameStateRetries++;
-            liftIdx = (liftIdx + 1) % LIFT_CANDIDATES.length;
-            liftCells = LIFT_CANDIDATES[liftIdx];
-            status("Tự cân chỉnh độ nâng (" + liftCells + " ô)…");
+            float[] cand = DragModel.SNAPBACK_CANDIDATES[liftIdx % DragModel.SNAPBACK_CANDIDATES.length];
+            liftIdx = (liftIdx + 1) % DragModel.SNAPBACK_CANDIDATES.length;
+            liftCells = cand[0];
+            yScale = cand[1];
+            status("Tự cân chỉnh (" + liftCells + " ô · " + Math.round(yScale * 100) + "%)…");
         } else {
             lastActed = state;
             sameStateRetries = 0;
         }
 
         BoardReader.Piece p = state.pieces[move.pieceIdx];
-        int dstX = state.targetCenterX(p, move.col);
-        int dstY = state.targetCenterY(p, move.row) + Math.round(liftCells * state.cellH);
-        dstY = Math.max(80, Math.min(h - 60, dstY));
+        activeLift = liftCells;
+        activeYScale = yScale;
+        lastPiece = p;
+        lastBoardMask = state.boardMask;
+        lastMoveRow = move.row;
+        lastMoveCol = move.col;
+        lastLinesCleared = move.linesCleared;
+
+        int baseDragMs = (speed == SPEED_TURBO) ? 440 : (speed == SPEED_SAFE ? 880 : 620);
+        int holdMs = (speed == SPEED_TURBO) ? 55 : 95;
+        DragModel.Plan plan = DragModel.compute(state, p, move.row, move.col,
+                liftCells, yScale, baseDragMs, holdMs, w, h);
         lastStable = null;
 
         movesDone++;
         String clearTag = move.linesCleared > 0 ? (" · Xóa " + move.linesCleared + " hàng!") : "";
         status("Đặt #" + (move.pieceIdx + 1) + " → (" + (move.row + 1) + "," + (move.col + 1) + ")" + clearTag);
 
-        int dragMs = (speed == SPEED_TURBO) ? 240 : (speed == SPEED_SAFE ? 480 : 340);
         int settleMs = move.linesCleared > 0
                 ? (speed == SPEED_TURBO ? 580 : 880)
                 : (speed == SPEED_TURBO ? 360 : 540);
-        dispatchDrag(p.cx, p.cy, dstX, dstY, dragMs, token, settleMs);
+        dispatchDrag(plan, token, settleMs);
     }
 
-    private void dispatchDrag(int x1, int y1, int x2, int y2, int dragMs, int token, int afterDelayMs) {
-        if (overlayContains(x1, y1)) {
+    private void dispatchDrag(DragModel.Plan plan, int token, int afterDelayMs) {
+        if (overlayContains(plan.startX, plan.startY)) {
             status("Hãy kéo thanh nổi lên trên");
             schedule(600);
             return;
         }
-        Path path = new Path();
-        path.moveTo(x1, y1);
-        // Smooth 2-stage path: slight pause at pickup, then glide to target
-        path.lineTo(x1, y1 - 4);
-        path.lineTo(x2, y2);
+        Path movePath = new Path();
+        movePath.moveTo(plan.startX, plan.startY);
+        movePath.lineTo(plan.dstX, plan.dstY);
+        final GestureDescription.StrokeDescription moveStroke =
+                new GestureDescription.StrokeDescription(movePath, 0L, plan.moveMs, plan.holdMs > 0);
         GestureDescription.Builder b = new GestureDescription.Builder();
-        b.addStroke(new GestureDescription.StrokeDescription(path, 0L, dragMs));
+        b.addStroke(moveStroke);
         dispatchGesture(b.build(), new AccessibilityService.GestureResultCallback() {
             @Override
             public void onCompleted(GestureDescription gestureDescription) {
-                if (isActive(token)) schedule(afterDelayMs);
+                if (!isActive(token)) return;
+                if (plan.holdMs <= 0) {
+                    schedule(afterDelayMs);
+                    return;
+                }
+                // Brief stationary dwell at target so Cocos2d-x snaps ghost preview with zero inertia overshoot
+                Path holdPath = new Path();
+                holdPath.moveTo(plan.dstX, plan.dstY);
+                holdPath.lineTo(plan.dstX, plan.dstY + 0.5f);
+                GestureDescription.Builder hb = new GestureDescription.Builder();
+                hb.addStroke(moveStroke.continueStroke(holdPath, 0L, plan.holdMs, false));
+                dispatchGesture(hb.build(), new AccessibilityService.GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gd) {
+                        if (isActive(token)) schedule(afterDelayMs);
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gd) {
+                        if (isActive(token)) schedule(480);
+                    }
+                }, main);
             }
 
             @Override
