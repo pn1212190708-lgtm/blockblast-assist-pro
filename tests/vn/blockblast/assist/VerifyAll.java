@@ -80,6 +80,10 @@ public class VerifyAll {
                 "Lite Pink Theme (1x4)", "tests/fixtures/lite_pink_theme.png",
                 8, 1, new int[]{1}, new int[]{4}, 1);
 
+        verifyFixture(
+                "Lite Green/Beige (2 pcs)", "tests/fixtures/lite_green_beige_theme.png",
+                34, 2, new int[]{2, 3}, new int[]{2, 3}, 2);
+
         // 2. DragModel 2D physics & closed-loop X/Y landing-error self-calibration test
         BoardReader.Piece p3x3 = mid.pieces[0];
         DragModel.Plan planTop = DragModel.compute(mid, p3x3, 0, 5,

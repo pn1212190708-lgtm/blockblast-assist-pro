@@ -462,7 +462,9 @@ final class BoardReader {
         if (Math.abs(r - ebR) + Math.abs(g - ebG) + Math.abs(b - ebB) < 58) return false;
         int mx = Math.max(r, Math.max(g, b));
         int mn = Math.min(r, Math.min(g, b));
-        return mx >= 145 && (mx - mn) >= 50 && mn < 175;
+        int lum = (r * 3 + g * 6 + b) / 10;
+        int ebLum = (ebR * 3 + ebG * 6 + ebB) / 10;
+        return (mx >= 145 || (mx >= 105 && lum >= ebLum + 38)) && (mx - mn) >= 40 && mn < 175;
     }
 
     /** Saturated mini-block in tray that clearly stands out from the theme's outer background. */
