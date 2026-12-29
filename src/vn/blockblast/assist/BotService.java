@@ -77,6 +77,8 @@ public class BotService extends AccessibilityService {
     private int sameStateRetries;
     private int liftIdx;
     private int movesDone;
+    private volatile int comboStreak;
+    private int movesWithoutClear;
     private int missingFrames;
     private int awayCount;
     private int adRedirectRetries;
@@ -398,6 +400,8 @@ public class BotService extends AccessibilityService {
         sameStateRetries = 0;
         liftIdx = 0;
         movesDone = 0;
+        comboStreak = 0;
+        movesWithoutClear = 0;
         missingFrames = 0;
         awayCount = 0;
         adRedirectRetries = 0;
@@ -417,6 +421,8 @@ public class BotService extends AccessibilityService {
         lastStable = null;
         lastActed = null;
         lastPiece = null;
+        comboStreak = 0;
+        movesWithoutClear = 0;
         awayCount = 0;
         adRedirectRetries = 0;
         main.removeCallbacks(tick);
@@ -537,7 +543,7 @@ public class BotService extends AccessibilityService {
             BoardReader.Pixels px = new BoardReader.Pixels(buf, w, h);
             BoardReader.State state = BoardReader.read(px);
             long t1 = SystemClock.elapsedRealtimeNanos();
-            BlockSolver.Move best = (state != null) ? BlockSolver.solve(state) : null;
+            BlockSolver.Move best = (state != null) ? BlockSolver.solve(state, comboStreak) : null;
             long t2 = SystemClock.elapsedRealtimeNanos();
 
             boolean autoAds = prefs == null || prefs.getBoolean("auto_ads", true);
@@ -626,6 +632,13 @@ public class BotService extends AccessibilityService {
 
         // Closed-loop 2D auto-calibration: verify exact landing (row, col) after board changes!
         if (lastActed != null && !state.sameBoard(lastActed)) {
+            if (lastLinesCleared > 0) {
+                comboStreak++;
+                movesWithoutClear = 0;
+            } else {
+                movesWithoutClear++;
+                if (movesWithoutClear >= 3) comboStreak = 0;
+            }
             if (sameStateRetries > 0 && prefs != null) {
                 prefs.edit()
                         .putFloat("lift_cells", activeLift)

@@ -135,7 +135,62 @@ public class VerifyAll {
         System.out.printf("[PASS] %-28s reordered piece #%d -> (%d,%d) placed=3/3 (%2dms)%n",
                 "3-Piece Lookahead Reorder", sm.pieceIdx + 1, sm.row, sm.col, (st1 - st0) / 1_000_000L);
 
-        // 4. Ad SDK Whitelist, Multi-Package & Forbidden Guards
+        // 4. Bitboard Feature Unit Tests (Holes + Connected Empty Regions)
+        long holeBoard = (1L << 10) | (1L << 17) | (1L << 19) | (1L << 26); // plus shape around (2,2)
+        if (BlockSolver.calculateHoles(holeBoard) != 1) {
+            throw new AssertionError("Expected 1 hole in plus shape, got " + BlockSolver.calculateHoles(holeBoard));
+        }
+        int[] regs = BlockSolver.analyzeEmptyRegions(holeBoard);
+        if (regs[0] != 59 || regs[1] != 1 || regs[2] != 2) {
+            throw new AssertionError("Connected empty regions failed: " + java.util.Arrays.toString(regs));
+        }
+
+        // 5. Headless Self-Play Endurance Benchmark (50 turns = 150 random Block Blast pieces)
+        int[][] pool = {
+                {1, 1, 1}, {1, 2, 3}, {2, 1, 1 | (1 << 5)}, {1, 3, 7}, {3, 1, 1 | (1 << 5) | (1 << 10)},
+                {1, 4, 15}, {4, 1, 1 | (1 << 5) | (1 << 10) | (1 << 15)},
+                {1, 5, 31}, {5, 1, 1 | (1 << 5) | (1 << 10) | (1 << 15) | (1 << 20)},
+                {2, 2, 3 | (3 << 5)}, {3, 3, 7 | (7 << 5) | (7 << 10)},
+                {2, 3, 7 | (7 << 5)}, {3, 2, 3 | (3 << 5) | (3 << 10)},
+                {2, 2, 3 | (1 << 5)}, {2, 2, 3 | (2 << 5)}, {2, 3, 2 | (7 << 5)}, {2, 3, 3 | (6 << 5)},
+                {3, 3, 7 | (1 << 5) | (1 << 10)}, {3, 3, 4 | (4 << 5) | (7 << 10)}
+        };
+        java.util.Random rng = new java.util.Random(42L);
+        long simBoard = 0L;
+        int simCombo = 0, simNoClear = 0, simScore = 0, simPieces = 0, simLines = 0;
+        int[] lb = new int[1];
+        long simT0 = System.nanoTime();
+        for (int turn = 0; turn < 50; turn++) {
+            BoardReader.Piece[] tray = new BoardReader.Piece[3];
+            for (int i = 0; i < 3; i++) {
+                int[] d = pool[rng.nextInt(pool.length)];
+                tray[i] = new BoardReader.Piece(d[0], d[1], d[2], Integer.bitCount(d[2]), 0, 0, 10, 10);
+            }
+            java.util.List<BoardReader.Piece> rem = new java.util.ArrayList<>(java.util.Arrays.asList(tray));
+            boolean dead = false;
+            while (!rem.isEmpty()) {
+                BoardReader.State sst = new BoardReader.State(0, 0, 640, 640, simBoard, Long.bitCount(simBoard),
+                        rem.toArray(new BoardReader.Piece[0]));
+                BlockSolver.Move mv = BlockSolver.solve(sst, simCombo, true);
+                if (mv == null) { dead = true; break; }
+                BoardReader.Piece chosen = rem.remove(mv.pieceIdx);
+                simBoard = BlockSolver.applyClear(simBoard | chosen.placementMask(mv.row, mv.col), lb);
+                simScore += BlockSolver.computePoints(chosen.cellCount, lb[0], simCombo, simBoard);
+                simLines += lb[0];
+                simPieces++;
+                if (lb[0] > 0) { simCombo++; simNoClear = 0; }
+                else { simNoClear++; if (simNoClear >= 3) simCombo = 0; }
+            }
+            if (dead) break;
+        }
+        long simMs = (System.nanoTime() - simT0) / 1_000_000L;
+        if (simPieces < 150) {
+            throw new AssertionError("Grandmaster self-play died early at piece " + simPieces + "/150!");
+        }
+        System.out.printf("[PASS] %-28s survived=%d/150 pieces lines=%d score=%d (avg %.1fms/move)%n",
+                "Grandmaster Self-Play 50T", simPieces, simLines, simScore, simMs / (double) simPieces);
+
+        // 6. Ad SDK Whitelist, Multi-Package & Forbidden Guards
         if (!ScreenActions.isGamePkg("com.blockblast.lite")
                 || !ScreenActions.isGamePkg("com.block.juggle")
                 || !ScreenActions.isAdWindow("com.amazon.aps.ads.activity.ApsInterstitialActivity")
