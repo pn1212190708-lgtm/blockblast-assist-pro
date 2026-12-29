@@ -39,7 +39,7 @@ fi
 "$BT/apksigner" sign --ks "$KEYSTORE" --ks-key-alias blockblast \
   --ks-pass pass:blockblast123 --key-pass pass:blockblast123 \
   --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
-  --out build/BlockBlastAssist_3.2_Grandmaster.apk build/aligned.apk
+  --out build/BlockBlastAssist_3.3_Grandmaster.apk build/aligned.apk
 
-"$BT/apksigner" verify --verbose build/BlockBlastAssist_3.2_Grandmaster.apk
-echo "Built & verified: build/BlockBlastAssist_3.2_Grandmaster.apk"
+"$BT/apksigner" verify --verbose build/BlockBlastAssist_3.3_Grandmaster.apk
+echo "Built & verified: build/BlockBlastAssist_3.3_Grandmaster.apk"

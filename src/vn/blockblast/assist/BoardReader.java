@@ -192,26 +192,40 @@ final class BoardReader {
                 bestEnd = curEnd;
             }
         }
-        if (bestLen < 40) return null;
-
-        int bMinY = scanY0 + bestStart * 2;
-        int bMaxY = scanY0 + bestEnd * 2;
-        int[] xsL = new int[bestLen];
-        int[] xsR = new int[bestLen];
+        int bMinX, bMinY, bMaxX, bMaxY;
         int validCnt = 0;
-        for (int i = bestStart; i <= bestEnd; i++) {
-            if (rowOk[i]) {
-                xsL[validCnt] = rowMinXs[i];
-                xsR[validCnt] = rowMaxXs[i];
-                validCnt++;
+        if (bestLen >= 40) {
+            bMinY = scanY0 + bestStart * 2;
+            bMaxY = scanY0 + bestEnd * 2;
+            int[] xsL = new int[bestLen];
+            int[] xsR = new int[bestLen];
+            for (int i = bestStart; i <= bestEnd; i++) {
+                if (rowOk[i]) {
+                    xsL[validCnt] = rowMinXs[i];
+                    xsR[validCnt] = rowMaxXs[i];
+                    validCnt++;
+                }
             }
+            Arrays.sort(xsL, 0, validCnt);
+            Arrays.sort(xsR, 0, validCnt);
+            bMinX = xsL[validCnt / 10];
+            bMaxX = xsR[validCnt - 1 - validCnt / 10];
+        } else {
+            bMinX = bMinY = bMaxX = bMaxY = -1;
         }
-        if (validCnt < 40) return null;
-        Arrays.sort(xsL, 0, validCnt);
-        Arrays.sort(xsR, 0, validCnt);
-        // 10th/90th percentile edges resist stray particles or notification edges
-        int bMinX = xsL[validCnt / 10];
-        int bMaxX = xsR[validCnt - 1 - validCnt / 10];
+
+        // Tier-2 fallback for Light / Pastel themes (e.g. Light Mint/White) where empty cells are
+        // close to outerBG, so we localize the crisp solid 8x8 border frame directly!
+        if (validCnt < 40
+                || (bMaxX - bMinX + 1) < w * 0.72f
+                || Math.abs((bMaxX - bMinX) - (bMaxY - bMinY)) > w * 0.07f) {
+            int[] borderBox = locateBoardByBorder(px, bgR, bgG, bgB);
+            if (borderBox == null) return null;
+            bMinX = borderBox[0];
+            bMinY = borderBox[1];
+            bMaxX = borderBox[2];
+            bMaxY = borderBox[3];
+        }
 
         // Snap to locked board geometry if glowing ComboButterfly / Blink border slightly expanded edges
         if (lockedRect != null && lockedRect.length >= 6 && lockedRect[4] == w && lockedRect[5] == h) {
@@ -237,6 +251,7 @@ final class BoardReader {
         float cellH = bh / 8.0f;
         int[] emptyBg = estimateEmptyCellBg(px, bMinX, bMinY, cellW, cellH);
         int ebR = emptyBg[0], ebG = emptyBg[1], ebB = emptyBg[2];
+        int ebLum = (ebR * 3 + ebG * 6 + ebB) / 10;
 
         // 3. Sample 8x8 board cells into 64-bit bitmask + guard against large white Combo/SSS splash text
         long boardMask = 0L;
@@ -256,7 +271,7 @@ final class BoardReader {
                         int rgb = px.data[rowOff + sx];
                         if (isRealBlockPixel(rgb, ebR, ebG, ebB)) {
                             blockPx++;
-                        } else if (isWhiteSplashPixel(rgb)) {
+                        } else if (ebLum < 160 && isWhiteSplashPixel(rgb)) {
                             whitePx++;
                         }
                     }
@@ -270,7 +285,7 @@ final class BoardReader {
                 }
             }
         }
-        // Reject transient frames where huge "Combo!" / "SSS" white text covers >= 4 center cells
+        // Reject transient frames where huge "Combo!" / "SSS" white text covers >= 4 center cells (dark themes)
         if (whiteTextCells >= 4) return null;
 
         // 4. Detect 1..3 tray pieces below the board
@@ -278,6 +293,62 @@ final class BoardReader {
         if (pieces.length == 0) return null;
 
         return new State(bMinX, bMinY, bMaxX, bMaxY, boardMask, filledCount, pieces);
+    }
+
+    /**
+     * Tier-2 board localization for Light / Pastel themes (e.g. Light Mint / White board):
+     * Detects the crisp solid 8x8 frame border lines (top, bottom, left, right) that contrast
+     * sharply with outerBG even when empty cells inside the board are nearly the same brightness as outerBG.
+     */
+    private static int[] locateBoardByBorder(Pixels px, int bgR, int bgG, int bgB) {
+        int w = px.w, h = px.h;
+        int yStart = (int) (h * 0.18f);
+        int yEnd = (int) (h * 0.72f);
+        int xProbe0 = (int) (w * 0.10f);
+        int xProbe1 = (int) (w * 0.90f);
+        int xCount = (xProbe1 - xProbe0) / 2;
+
+        int topY = -1, botY = -1;
+        for (int y = yStart; y < yEnd; y += 2) {
+            int rowOff = y * w;
+            int hits = 0;
+            for (int x = xProbe0; x < xProbe1; x += 2) {
+                if (isBoardInteriorPixel(px.data[rowOff + x], bgR, bgG, bgB)) hits++;
+            }
+            if (hits >= xCount * 0.72f) {
+                if (topY < 0) topY = y;
+                botY = y;
+            }
+        }
+        if (topY < 0 || botY - topY < w * 0.72f) return null;
+
+        int yProbe0 = topY + Math.max(10, (botY - topY) / 10);
+        int yProbe1 = botY - Math.max(10, (botY - topY) / 10);
+        int yCount = (yProbe1 - yProbe0) / 2;
+        int leftX = -1, rightX = -1;
+        for (int x = (int) (w * 0.01f); x < (int) (w * 0.99f); x += 2) {
+            int hits = 0;
+            for (int y = yProbe0; y < yProbe1; y += 2) {
+                if (isBoardInteriorPixel(px.data[y * w + x], bgR, bgG, bgB)) hits++;
+            }
+            if (hits >= yCount * 0.72f) {
+                if (leftX < 0) leftX = x;
+                rightX = x;
+            }
+        }
+        if (leftX < 0 || rightX - leftX < w * 0.72f) return null;
+
+        // Inset by border stroke thickness (~1% of width) so grid lines align cleanly with the 8x8 cells
+        int inset = Math.max(4, w / 105);
+        int bMinX = leftX + inset;
+        int bMinY = topY + inset;
+        int bMaxX = rightX - inset;
+        int bMaxY = botY - inset;
+        int bw = bMaxX - bMinX + 1;
+        int bh = bMaxY - bMinY + 1;
+        if (bw < w * 0.72f || bw > w * 0.98f) return null;
+        if (Math.abs(bw - bh) > w * 0.07f) return null;
+        return new int[]{bMinX, bMinY, bMaxX, bMaxY};
     }
 
     private static boolean isWhiteSplashPixel(int rgb) {
@@ -509,18 +580,23 @@ final class BoardReader {
         int mn = Math.min(r, Math.min(g, b));
         int lum = (r * 3 + g * 6 + b) / 10;
         int ebLum = (ebR * 3 + ebG * 6 + ebB) / 10;
+        if (ebLum >= 160) {
+            // Light / pastel board: real 3D blocks are darker and more saturated than the pale empty cells
+            return lum <= ebLum - 25 && (mx - mn) >= 35 && mn < 185;
+        }
+        // Dark board: accept bright blocks OR darker muted-theme blocks (e.g. forest green on brown)
         return (mx >= 145 || (mx >= 105 && lum >= ebLum + 38)) && (mx - mn) >= 40 && mn < 175;
     }
 
-    /** Saturated mini-block in tray that clearly stands out from the theme's outer background. */
+    /** Saturated mini-block in tray that clearly stands out from the theme's outer background (dark or light). */
     private static boolean isTrayBlockPixel(int rgb, int bgR, int bgG, int bgB) {
         int r = (rgb >> 16) & 255;
         int g = (rgb >> 8) & 255;
         int b = rgb & 255;
-        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 52) return false;
+        if (Math.abs(r - bgR) + Math.abs(g - bgG) + Math.abs(b - bgB) < 55) return false;
         int mx = Math.max(r, Math.max(g, b));
         int mn = Math.min(r, Math.min(g, b));
-        return mx >= 125 && (mx - mn) >= 42 && mn < 188;
+        return mx >= 95 && (mx - mn) >= 38 && mn < 188;
     }
 
     private static int[] estimateOuterBg(Pixels px) {
