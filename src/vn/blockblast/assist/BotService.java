@@ -74,6 +74,9 @@ public class BotService extends AccessibilityService {
     private float activeLift;
     private float activeXScale;
     private float activeYScale;
+    private volatile int[] lockedBoardRect;
+    private int[] candidateBoardRect;
+    private volatile String lastWindowCls = "";
     private int sameStateRetries;
     private int liftIdx;
     private int movesDone;
@@ -175,6 +178,9 @@ public class BotService extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null) return;
         if (event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            if (event.getClassName() != null) {
+                lastWindowCls = event.getClassName().toString();
+            }
             main.removeCallbacks(refreshTask);
             main.postDelayed(refreshTask, 80L);
         }
@@ -397,6 +403,8 @@ public class BotService extends AccessibilityService {
         lastStable = null;
         lastActed = null;
         lastPiece = null;
+        lockedBoardRect = null;
+        candidateBoardRect = null;
         sameStateRetries = 0;
         liftIdx = 0;
         movesDone = 0;
@@ -421,6 +429,8 @@ public class BotService extends AccessibilityService {
         lastStable = null;
         lastActed = null;
         lastPiece = null;
+        lockedBoardRect = null;
+        candidateBoardRect = null;
         comboStreak = 0;
         movesWithoutClear = 0;
         awayCount = 0;
@@ -541,7 +551,7 @@ public class BotService extends AccessibilityService {
 
             long t0 = SystemClock.elapsedRealtimeNanos();
             BoardReader.Pixels px = new BoardReader.Pixels(buf, w, h);
-            BoardReader.State state = BoardReader.read(px);
+            BoardReader.State state = BoardReader.read(px, lockedBoardRect);
             long t1 = SystemClock.elapsedRealtimeNanos();
             BlockSolver.Move best = (state != null) ? BlockSolver.solve(state, comboStreak) : null;
             long t2 = SystemClock.elapsedRealtimeNanos();
@@ -587,6 +597,15 @@ public class BotService extends AccessibilityService {
             missingFrames++;
             boolean autoAds = prefs == null || prefs.getBoolean("auto_ads", true);
             boolean autoReplay = prefs == null || prefs.getBoolean("auto_replay", true);
+            if (autoAds && missingFrames >= 2
+                    && ScreenActions.isGameSecondaryActivity(lastWindowCls)
+                    && SystemClock.uptimeMillis() - lastActionTapMs > 1400L) {
+                lastActionTapMs = SystemClock.uptimeMillis();
+                status("Thoát màn phụ sự kiện…");
+                performGlobalAction(GLOBAL_ACTION_BACK);
+                schedule(850);
+                return;
+            }
             if ((autoAds || autoReplay) && missingFrames >= 2 && SystemClock.uptimeMillis() - lastActionTapMs > 1400L) {
                 ScreenActions.Target target = null;
                 AccessibilityNodeInfo root = foregroundRoot();
@@ -613,6 +632,26 @@ public class BotService extends AccessibilityService {
         }
 
         missingFrames = 0;
+
+        // Lock exact 8x8 board geometry after 2 consecutive consistent square detections
+        if (lockedBoardRect == null) {
+            int bw = state.boardRight - state.boardLeft + 1;
+            int bh = state.boardBottom - state.boardTop + 1;
+            if (Math.abs(bw - bh) <= 14) {
+                int[] curRect = {state.boardLeft, state.boardTop, state.boardRight, state.boardBottom, w, h};
+                if (candidateBoardRect != null
+                        && candidateBoardRect[4] == w && candidateBoardRect[5] == h
+                        && Math.abs(curRect[0] - candidateBoardRect[0]) <= 10
+                        && Math.abs(curRect[1] - candidateBoardRect[1]) <= 10
+                        && Math.abs(curRect[2] - candidateBoardRect[2]) <= 10
+                        && Math.abs(curRect[3] - candidateBoardRect[3]) <= 10) {
+                    lockedBoardRect = curRect;
+                    logEvent("Khóa khung bàn 8×8: (" + curRect[0] + "," + curRect[1] + ")-(" + curRect[2] + "," + curRect[3] + ")");
+                } else {
+                    candidateBoardRect = curRect;
+                }
+            }
+        }
 
         if (scanOnly) {
             if (move == null) {

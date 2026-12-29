@@ -194,9 +194,19 @@ public class VerifyAll {
         System.out.printf("[PASS] %-28s survived=%d/150 pieces lines=%d score=%d (avg %.1fms/move)%n",
                 "Grandmaster Self-Play 50T", simPieces, simLines, simScore, simMs / (double) simPieces);
 
-        // 6. Ad SDK Whitelist, Multi-Package & Forbidden Guards
+        // 6. Locked Board Geometry + Ad SDK Whitelist, Secondary Activities & Forbidden Guards
+        BoardReader.Pixels midPx = load("tests/fixtures/lite_midgame_3pieces.png");
+        int[] lock = {36, 386, 684, 1030, 720, 1600};
+        BoardReader.State lockedSt = BoardReader.read(midPx, lock);
+        if (lockedSt == null || lockedSt.boardLeft != 36 || lockedSt.boardRight != 684 || lockedSt.filledCount != 18) {
+            throw new AssertionError("Locked board rect snapping failed!");
+        }
         if (!ScreenActions.isGamePkg("com.blockblast.lite")
                 || !ScreenActions.isGamePkg("com.block.juggle")
+                || !ScreenActions.isGameSecondaryActivity("org.cocos2dx.javascript.h5.tryplay.H5TryPlayActivity")
+                || !ScreenActions.isGameSecondaryActivity("org.cocos2dx.javascript.season.SeasonActivity")
+                || !ScreenActions.isGameSecondaryActivity("org.cocos2dx.javascript.MoreSettingActivity")
+                || ScreenActions.isGameSecondaryActivity("org.cocos2dx.javascript.AppActivity")
                 || !ScreenActions.isAdWindow("com.amazon.aps.ads.activity.ApsInterstitialActivity")
                 || !ScreenActions.isAdWindow("com.hs.adx.hella.activity.FullScreenActivity")
                 || !ScreenActions.isAdWindow("org.cocos2dx.javascript.fillad.FillAdActivity")
@@ -206,8 +216,8 @@ public class VerifyAll {
                 || ScreenActions.isAdRedirectPkg("com.blockblast.lite")
                 || !ScreenActions.isForbidden("cài đặt")
                 || !ScreenActions.isForbidden("Install now")) {
-            throw new AssertionError("ScreenActions safety/ad guard failed!");
+            throw new AssertionError("ScreenActions safety/ad/secondary guard failed!");
         }
-        System.out.println("[PASS] Multi-package, Ad SDK whitelist, Redirect & Forbidden guards verified!");
+        System.out.println("[PASS] Locked board rect, Secondary activities, Ad SDK whitelist & Forbidden guards verified!");
     }
 }

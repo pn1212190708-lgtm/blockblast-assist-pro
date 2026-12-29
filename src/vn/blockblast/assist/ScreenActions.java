@@ -63,6 +63,16 @@ final class ScreenActions {
                 || s.contains("block.juggle");
     }
 
+    /** Secondary in-game web/event/settings activities from com.blockblast.lite that can be exited with BACK. */
+    static boolean isGameSecondaryActivity(String cls) {
+        String s = norm(cls);
+        return s.startsWith("org.cocos2dx.javascript.h5.")
+                || s.startsWith("org.cocos2dx.javascript.floating.")
+                || s.startsWith("org.cocos2dx.javascript.season.")
+                || s.equals("org.cocos2dx.javascript.moresettingactivity")
+                || s.equals("org.cocos2dx.javascript.jfeedbackactivity");
+    }
+
     static boolean isAdRedirectPkg(String pkg) {
         String s = norm(pkg);
         return s.equals("com.android.vending")

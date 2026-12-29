@@ -113,6 +113,16 @@ final class BoardReader {
     }
 
     static State read(Pixels px) {
+        return read(px, null);
+    }
+
+    /**
+     * Reads the 8x8 board and 1..3 tray pieces.
+     * When {@code lockedRect} ({left, top, right, bottom, screenW, screenH}) is provided from
+     * prior stable frames, glowing combo-butterfly borders or low-space blinking edges cannot
+     * stretch cellW/cellH by even 1 pixel.
+     */
+    static State read(Pixels px, int[] lockedRect) {
         int w = px.w, h = px.h;
         if (w < 300 || h < w || h > w * 4) return null;
 
@@ -202,6 +212,21 @@ final class BoardReader {
         // 10th/90th percentile edges resist stray particles or notification edges
         int bMinX = xsL[validCnt / 10];
         int bMaxX = xsR[validCnt - 1 - validCnt / 10];
+
+        // Snap to locked board geometry if glowing ComboButterfly / Blink border slightly expanded edges
+        if (lockedRect != null && lockedRect.length >= 6 && lockedRect[4] == w && lockedRect[5] == h) {
+            int tol = Math.max(24, w / 16);
+            if (Math.abs(bMinX - lockedRect[0]) <= tol
+                    && Math.abs(bMinY - lockedRect[1]) <= tol
+                    && Math.abs(bMaxX - lockedRect[2]) <= tol
+                    && Math.abs(bMaxY - lockedRect[3]) <= tol) {
+                bMinX = lockedRect[0];
+                bMinY = lockedRect[1];
+                bMaxX = lockedRect[2];
+                bMaxY = lockedRect[3];
+            }
+        }
+
         int bw = bMaxX - bMinX + 1;
         int bh = bMaxY - bMinY + 1;
         if (bw < w * 0.72f || bw > w * 0.98f) return null;
@@ -213,23 +238,31 @@ final class BoardReader {
         int[] emptyBg = estimateEmptyCellBg(px, bMinX, bMinY, cellW, cellH);
         int ebR = emptyBg[0], ebG = emptyBg[1], ebB = emptyBg[2];
 
-        // 3. Sample 8x8 board cells into 64-bit bitmask
+        // 3. Sample 8x8 board cells into 64-bit bitmask + guard against large white Combo/SSS splash text
         long boardMask = 0L;
         int filledCount = 0;
+        int whiteTextCells = 0;
         for (int r = 0; r < 8; r++) {
             float cy = bMinY + (r + 0.5f) * cellH;
             for (int c = 0; c < 8; c++) {
                 float cx = bMinX + (c + 0.5f) * cellW;
                 int blockPx = 0;
+                int whitePx = 0;
                 for (int dy = -2; dy <= 2; dy++) {
                     int sy = Math.min(h - 1, Math.max(0, Math.round(cy + dy * cellH * 0.11f)));
                     int rowOff = sy * w;
                     for (int dx = -2; dx <= 2; dx++) {
                         int sx = Math.min(w - 1, Math.max(0, Math.round(cx + dx * cellW * 0.11f)));
-                        if (isRealBlockPixel(px.data[rowOff + sx], ebR, ebG, ebB)) {
+                        int rgb = px.data[rowOff + sx];
+                        if (isRealBlockPixel(rgb, ebR, ebG, ebB)) {
                             blockPx++;
+                        } else if (isWhiteSplashPixel(rgb)) {
+                            whitePx++;
                         }
                     }
+                }
+                if (whitePx >= 7 && r >= 2 && r <= 5 && c >= 1 && c <= 6) {
+                    whiteTextCells++;
                 }
                 if (blockPx >= 11) {
                     boardMask |= 1L << (r * 8 + c);
@@ -237,6 +270,8 @@ final class BoardReader {
                 }
             }
         }
+        // Reject transient frames where huge "Combo!" / "SSS" white text covers >= 4 center cells
+        if (whiteTextCells >= 4) return null;
 
         // 4. Detect 1..3 tray pieces below the board
         Piece[] pieces = readTrayPieces(px, bMaxY, cellW, cellH, bgR, bgG, bgB);
@@ -245,11 +280,21 @@ final class BoardReader {
         return new State(bMinX, bMinY, bMaxX, bMaxY, boardMask, filledCount, pieces);
     }
 
+    private static boolean isWhiteSplashPixel(int rgb) {
+        int r = (rgb >> 16) & 255;
+        int g = (rgb >> 8) & 255;
+        int b = rgb & 255;
+        int mx = Math.max(r, Math.max(g, b));
+        int mn = Math.min(r, Math.min(g, b));
+        return mn >= 205 && (mx - mn) < 35;
+    }
+
     private static Piece[] readTrayPieces(Pixels px, int boardBottom, float cellW, float cellH,
                                           int bgR, int bgG, int bgB) {
         int w = px.w, h = px.h;
         int y0 = Math.min(h - 10, boardBottom + Math.round(cellH * 0.85f));
-        int y1 = Math.min(h - 4, (int) (h * 0.90f));
+        // Clamp bottom ceiling above NewBottomOfferTrait banner / nav bar
+        int y1 = Math.min(h - 4, Math.min((int) (h * 0.90f), boardBottom + Math.round(cellH * 3.60f)));
         int x0 = (int) (w * 0.03f);
         int x1 = (int) (w * 0.97f);
         if (y1 <= y0 + 20) return new Piece[0];
